@@ -27,6 +27,28 @@ class Tests(unittest.TestCase):
     def test_site(self):
         self.assertIn("RailShield AI",self.c.get("/").text)
         self.assertEqual(self.c.get("/api/key").json()["algorithm"],"Ed25519")
+    def test_review_match_and_mismatch(self):
+        d=self.issue();t=d["ticket"];token=d["token"]
+        good=self.c.post("/api/review",json={"token":token,"extracted_text":t["route"]+" "+t["id"]}).json()
+        bad=self.c.post("/api/review",json={"token":token,"extracted_text":"wrong text"}).json()
+        self.assertEqual(good["ocr_comparison"],"match");self.assertEqual(bad["ocr_comparison"],"mismatch")
+        self.assertGreater(bad["review_score"],good["review_score"])
+        self.assertEqual(bad["recommendation"],"manual_review")
+    def test_review_invalid(self):
+        self.assertEqual(self.c.post("/api/review",json={"token":"invalid"}).json()["status"],"invalid")
+    def test_model_metadata(self):
+        r=self.c.get("/api/model").json();self.assertEqual(r["scope"],"synthetic only")
+        self.assertEqual(r["training_rows"]+r["holdout_rows"],1600)
+    def test_print(self):
+        d=self.issue();r=self.c.post("/api/print",json={"token":d["token"]})
+        self.assertEqual(r.status_code,200);self.assertTrue(r.content.startswith(b"%PDF"))
+        self.assertEqual(self.c.post("/api/print",json={"token":"invalid"}).status_code,400)
+    def test_audit(self):
+        d=self.issue();self.c.post("/api/verify",json={"token":d["token"]})
+        rows=self.c.get("/api/history").json();self.assertTrue(any(v["id"]==d["ticket"]["id"] for v in rows))
+    def test_pages(self):
+        for name in ["security.html","developers.html","manifest.webmanifest","assets/icon-192.png","assets/icon-512.png"]:
+            self.assertEqual(self.c.get("/"+name).status_code,200)
     def test_ocr_invalid(self): self.assertEqual(self.c.post("/api/ocr",files={"image":("invalid.png",b"no","image/png")}).status_code,400)
     def test_ocr(self):
         im=Image.new("RGB",(900,150),"white");ImageDraw.Draw(im).text((10,10),"DEMO ONLY",fill="black",font_size=75)

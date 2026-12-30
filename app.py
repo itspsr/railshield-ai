@@ -2,6 +2,11 @@
 import base64,io,json,os,sqlite3,subprocess,tempfile,time,uuid
 from pathlib import Path
 from fastapi import FastAPI,HTTPException,UploadFile,File
+from fraud_model import review_score,METRICS
+from reportlab.pdfgen import canvas
+from reportlab.graphics.barcode import qr as qrpdf
+from reportlab.graphics import renderPDF
+import re
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
@@ -33,7 +38,7 @@ def inspect(token,key=public,now=None):
         prefix,body,sig=token.split(".")
         if prefix!="RS-DEMO": raise ValueError()
         raw=un64(body);key.verify(un64(sig),raw);p=json.loads(raw)
-        if set(p)!={"scope","id","route","exp"} or p["scope"]!="DEMO_ONLY" or not isinstance(p["exp"],int) or not isinstance(p["route"],str) or not isinstance(p["id"],str): raise ValueError()
+        if set(p)!={"scope","id","route","exp"} or p["scope"]!="DEMO_ONLY" or type(p["exp"]) is not int or not isinstance(p["route"],str) or not isinstance(p["id"],str): raise ValueError()
         if p["exp"] <= (time.time() if now is None else now): return {"status":"expired","reason":"Demo credential expired"}
         return {"status":"valid","ticket":p,"reason":"Signature matches trusted demo issuer"}
     except Exception: return {"status":"invalid","reason":"Invalid format, signature or issuer"}
@@ -46,11 +51,48 @@ def db():
     c=sqlite3.connect(DATA/"events.sqlite3")
     c.execute("CREATE TABLE IF NOT EXISTS scans(id TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL)")
     return c
-app=FastAPI(title="RailShield AI • Research demo",version="0.1.0")
+app=FastAPI(title="RailShield AI • Research demo",version="0.2.0")
 class Issue(BaseModel):
     route: str=Field(default="DEMO A → DEMO B",max_length=60,min_length=1)
 class Verify(BaseModel):
     token: str=Field(max_length=4096)
+class Review(Verify):
+    extracted_text: str=Field(default="",max_length=4000)
+@app.get("/api/model")
+def model_info():return {"scope":"synthetic only",**METRICS}
+@app.post("/api/review")
+def review(data:Review):
+    result=inspect(data.token)
+    if result["status"]!="valid":return {"status":result["status"],"reason":result["reason"],"recommendation":"reject_or_review"}
+    ticket=result["ticket"]
+    def normalize(s):return "".join(re.findall(r"[a-z0-9]+",s.casefold()))
+    observed=normalize(data.extracted_text)
+    readable=bool(observed)
+    mismatch=readable and (normalize(ticket["route"]) not in observed or normalize(ticket["id"]) not in observed)
+    with db() as c: row=c.execute("SELECT count FROM scans WHERE id=?",(ticket["id"],)).fetchone()
+    return {"status":"review","signature":"valid","ocr_comparison":"mismatch" if mismatch else "match" if readable else "unreadable",**review_score(bool(row and row[0]>1),mismatch,not readable)}
+@app.post("/api/print")
+def print_demo(data:Verify):
+    result=inspect(data.token)
+    if result["status"]!="valid":raise HTTPException(400,"Valid local demo token required")
+    t=result["ticket"];out=io.BytesIO();pdf=canvas.Canvas(out,pagesize=(595,420))
+    pdf.setFillColorRGB(.04,.12,.17);pdf.rect(0,0,595,420,fill=1,stroke=0)
+    pdf.setFillColorRGB(.93,.98,.96);pdf.roundRect(25,25,545,370,20,fill=1,stroke=0)
+    pdf.setStrokeColorRGB(.75,.88,.83)
+    for x in range(35,555,14):pdf.line(x,35,min(x+60,560),70)
+    pdf.setFillColorRGB(.04,.24,.22);pdf.setFont("Helvetica-Bold",26);pdf.drawString(48,350,"RAILSHIELD RESEARCH")
+    pdf.setFillColorRGB(.65,.12,.12);pdf.setFont("Helvetica-Bold",18);pdf.drawString(48,320,"DEMO ONLY - NOT VALID FOR TRAVEL")
+    pdf.setFillColorRGB(.04,.24,.22);pdf.setFont("Helvetica",14)
+    pdf.drawString(48,283,t["route"].replace("→"," to ")[:60]);pdf.setFont("Helvetica",10);pdf.drawString(48,265,"ID: "+t["id"])
+    pdf.drawString(48,248,"Expires: "+time.strftime("%Y-%m-%d UTC",time.gmtime(t["exp"])))
+    widget=qrpdf.QrCodeWidget(data.token,barLevel="M");x,y,w,h=widget.getBounds()
+    draw=Drawing(158,158,transform=[158/(w-x),0,0,158/(h-y),0,0]);draw.add(widget);renderPDF.draw(draw,pdf,48,76)
+    pdf.setFont("Helvetica-Bold",13);pdf.drawString(230,208,"Signed sample credential")
+    pdf.setFont("Helvetica",10);pdf.drawString(230,188,"Ed25519 signature + unique identifier")
+    pdf.drawString(230,169,"Visible pattern is illustrative, not copy-proof.")
+    pdf.drawString(230,150,"No real railway or passenger information.")
+    pdf.drawString(230,131,"Verify only using the trusted demo issuer.")
+    pdf.save();return Response(out.getvalue(),media_type="application/pdf",headers={"Content-Disposition":"attachment; filename=railshield-demo.pdf"})
 @app.get("/api/health")
 def health(): return {"status":"ok","scope":"DEMO_ONLY"}
 @app.get("/api/key")
