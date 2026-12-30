@@ -8,7 +8,7 @@ Independent open-source research prototype for the Indian Railways RailTech chal
 
 > Research only. Not affiliated with Indian Railways. All credentials are explicitly marked DEMO ONLY and cannot authorize travel.
 
-![RailShield AI branding and concept illustration](docs/assets/preview.svg)
+![RailShield AI branding and concept illustration](docs/assets/preview.png)
 
 ## What works
 
@@ -62,3 +62,7 @@ Digital signatures prove integrity of signed data, not that paper cannot be copi
 ## Contribution
 
 Suggestions and tests are welcome. Please report security concerns privately to the repository maintainer rather than publishing exploitable details. No actual passenger data or production credentials should be included.
+
+## Verified demo results
+
+Local environment: 8/8 automated API tests passed, including Tesseract extraction, invalid image handling, signature tampering, wrong issuer, expiry and repeat detection. Published website was manually tested with a signed sample (VALID), repeat scan (DUPLICATE) and modified sample (INVALID). Real mobile camera, offline cold start and railway printing remain unverified.
